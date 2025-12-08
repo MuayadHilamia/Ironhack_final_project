@@ -123,7 +123,21 @@ from src.config import (
     COMBINED_RESULTS_FILE,
     MODEL_RESULTS_SUMMARY_FILE,
     PREDICTION_OUTPUT_FILE,
-    RANDOM_STATE as CONFIG_RANDOM_STATE
+    RANDOM_STATE as CONFIG_RANDOM_STATE,
+    # Model parameters
+    RF_BASELINE_PARAMS,
+    XGB_BASELINE_PARAMS,
+    LGBM_BASELINE_PARAMS,
+    RF_SMOTE_PARAMS,
+    XGB_SMOTE_PARAMS,
+    LGBM_SMOTE_PARAMS,
+    # Search spaces
+    RF_SEARCH_SPACE,
+    XGB_SEARCH_SPACE,
+    LGBM_SEARCH_SPACE,
+    # Search settings
+    RANDOM_SEARCH_PARAMS,
+    CV_SETTINGS
 )
 
 # Global Settings
@@ -181,10 +195,25 @@ def ensure_random_state(estimator):
 
 
 def clean_raw(df):
-    """Cleaning function - extracts power values, maps Yes/No to 1/0, drops columns, removes duplicates."""
+    """
+    Clean raw data by extracting numeric values, encoding binary features, and removing duplicates.
+    
+    Steps:
+    1. Extract numeric values from power/torque columns (removes RPM and text)
+    2. Convert Yes/No binary columns to 1/0
+    3. Drop identifier columns (policy_id)
+    4. Remove duplicate rows
+    
+    Args:
+        df: Raw pandas DataFrame
+        
+    Returns:
+        Cleaned pandas DataFrame
+    """
     df = df.copy()
 
-    # extracting only the first numbers and leaving text and rpm 
+    # Step 1: Extract numeric values from power/torque columns
+    # Format: "123@5000rpm" -> extract "123" only
     power_cols = ["max_power", "max_torque"]
 
     for col in power_cols:
@@ -192,12 +221,12 @@ def clean_raw(df):
             df[col] = (
                 df[col]
                 .astype(str)
-                .str.split("@").str[0]          
-                .str.extract(r"(\d+)")           
-                .astype("Int64")               
+                .str.split("@").str[0]          # Split at @ and take first part
+                .str.extract(r"(\d+)")           # Extract first number
+                .astype("Int64")                 # Convert to nullable integer
             )
 
-    # Map Yes/No → 1/0
+    # Step 2: Map Yes/No binary columns to 1/0 for all boolean features
     yes_no_cols = [
         'is_esc', 'is_adjustable_steering', 'is_tpms', 'is_parking_sensors',
         'is_parking_camera', 'is_front_fog_lights', 'is_rear_window_wiper',
@@ -210,11 +239,11 @@ def clean_raw(df):
         if col in df.columns:
             df[col] = df[col].map({'Yes': 1, 'No': 0}).astype('Int64')
 
-    # Drop deterministic columns
+    # Step 3: Drop identifier columns (not useful for prediction)
     drop_cols = ['policy_id']
     df = df.drop(columns=[c for c in drop_cols if c in df.columns], errors='ignore')
 
-    # Remove duplicates
+    # Step 4: Remove duplicate rows to avoid data leakage
     df = df.drop_duplicates()
 
     return df
@@ -222,24 +251,37 @@ def clean_raw(df):
 
 def drop_high_corr(X_train, others, threshold=0.85):
     """
-    Automatically identify and drop highly correlated features.
+    Automatically identify and drop highly correlated features to reduce multicollinearity.
     
-    For each pair of features with correlation > threshold, drops one of them
-    to reduce redundancy.
+    This function finds feature pairs with correlation above the threshold and drops
+    one feature from each pair to avoid redundant information that can hurt model
+    performance and interpretability.
+    
+    Args:
+        X_train: Training feature DataFrame
+        others: List of other DataFrames (validation, test, etc.) to apply same drops
+        threshold: Correlation threshold (default: 0.85)
+        
+    Returns:
+        cleaned_train: Training data with correlated features removed
+        cleaned_others: List of other DataFrames with same features removed
+        drop_cols: List of column names that were dropped
     """
-    # Get numeric columns only
+    # Step 1: Get numeric columns only (correlation only makes sense for numeric data)
     num_cols = X_train.select_dtypes(include=[np.number]).columns
     
-    # Compute correlation matrix (absolute values)
+    # Step 2: Compute correlation matrix using absolute values
     corr = X_train[num_cols].corr().abs()
     
-    # Get upper triangle to avoid duplicate pairs (k=1 excludes diagonal)
+    # Step 3: Get upper triangle to avoid duplicate pairs (k=1 excludes diagonal)
+    # This ensures we only check each pair once
     upper = corr.where(np.triu(np.ones(corr.shape), k=1).astype(bool))
     
-    # Find columns that have any correlation above threshold
+    # Step 4: Find columns that have any correlation above threshold
+    # If a column is highly correlated with any other, we drop it
     drop_cols = [col for col in upper.columns if any(upper[col] > threshold)]
     
-    # Apply drops
+    # Step 5: Apply drops to training and all other datasets
     cleaned_train = X_train.drop(columns=drop_cols, errors='ignore')
     cleaned_others = [df.drop(columns=drop_cols, errors='ignore') for df in others]
     
@@ -247,22 +289,42 @@ def drop_high_corr(X_train, others, threshold=0.85):
 
 
 def summarize_metrics(y_true, y_pred, y_proba):
-    """Compute comprehensive metrics for a model."""
+    """
+    Compute comprehensive evaluation metrics for a binary classification model.
+    
+    Calculates classification metrics (accuracy, precision, recall, F1), ranking metrics
+    (ROC-AUC, average precision), regression metrics (R2, MSE, MAE), and confusion
+    matrix components (TP, FP, TN, FN).
+    
+    Args:
+        y_true: True binary labels
+        y_pred: Predicted binary labels
+        y_proba: Predicted probabilities for positive class
+        
+    Returns:
+        Dictionary containing all computed metrics
+    """
+    # Extract confusion matrix components
     tn, fp, fn, tp = confusion_matrix(y_true, y_pred).ravel()
+    
     return {
+        # Classification metrics
         'accuracy': accuracy_score(y_true, y_pred),
         'precision': precision_score(y_true, y_pred, zero_division=0),
         'recall': recall_score(y_true, y_pred),
         'f1': f1_score(y_true, y_pred, zero_division=0),
+        # Ranking/probability metrics
         'roc_auc': roc_auc_score(y_true, y_proba),
         'avg_precision': average_precision_score(y_true, y_proba),
+        # Regression metrics (for completeness)
         'r2': r2_score(y_true, y_pred),
         'mse': mean_squared_error(y_true, y_pred),
         'mae': mean_absolute_error(y_true, y_pred),
-        'tn': tn,
-        'fp': fp,
-        'fn': fn,
-        'tp': tp
+        # Confusion matrix components
+        'tn': tn,  # True Negatives
+        'fp': fp,  # False Positives
+        'fn': fn,  # False Negatives
+        'tp': tp   # True Positives
     }
 
 
@@ -385,7 +447,21 @@ def majority_voting(predictions_dict):
 # ============================================================================
 
 def load_data():
-    """Load training data from MySQL, CSV, or Kaggle."""
+    """
+    Load training data with fallback strategy: MySQL -> Local CSV -> Kaggle download.
+    
+    This function implements a robust data loading strategy:
+    1. First attempts to load from MySQL database
+    2. Falls back to local CSV file if database unavailable
+    3. Downloads from Kaggle if local files missing
+    4. Raises error if all methods fail
+    
+    Returns:
+        df_raw_train: Raw training DataFrame
+        
+    Raises:
+        FileNotFoundError: If all data sources fail
+    """
     print("\n" + "="*80)
     print("STEP 1: Loading Training Data")
     print("="*80)
@@ -394,25 +470,25 @@ def load_data():
     train_path = RAW_DIR / "train.csv"
     test_path = RAW_DIR / "test.csv"
     
-    # 1. Try MySQL first
+    # Strategy 1: Try MySQL database first (most up-to-date source)
     try:
         engine = get_db_connection()
         df_raw_train = pd.read_sql("SELECT * FROM train_data;", engine)
         df_raw_train.to_csv(RAW_DATA_TRAIN_PATH, index=False)
         print("Loaded data from MySQL and saved to CSV.")
-    # 2. If MySQL fails, try local CSV
+    # Strategy 2: If MySQL fails, try local CSV file
     except Exception as e:
         print(f"Database connection failed. Original error: {e}")
         if data_path.exists():
             df_raw_train = pd.read_csv(data_path)
             print("Loaded data from local CSV file.")
         else:
-            # 3. If CSV missing, try Kaggle download
+            # Strategy 3: If CSV missing, download from Kaggle
             if not train_path.exists() or not test_path.exists():
                 print("Local CSVs missing. Downloading from Kaggle...")
                 RAW_DIR.mkdir(parents=True, exist_ok=True)
                 
-                # Download from Kaggle
+                # Download dataset from Kaggle using CLI
                 try:
                     subprocess.run(
                         ["kaggle", "datasets", "download", 
@@ -423,16 +499,16 @@ def load_data():
                     )
                     print("✓ Dataset downloaded from Kaggle")
                     
-                    # Unzip the file
+                    # Extract the zip file
                     zip_path = RAW_DIR / "carinsuranceclaimprediction-classification.zip"
                     if zip_path.exists():
                         with zipfile.ZipFile(zip_path, 'r') as zip_ref:
                             zip_ref.extractall(RAW_DIR)
                         print("✓ Dataset extracted")
-                        # Remove zip file
+                        # Clean up: remove zip file after extraction
                         zip_path.unlink()
                     
-                    # Load train.csv after download
+                    # Load train.csv after successful download
                     df_raw_train = pd.read_csv(data_path)
                     print("Loaded data from Kaggle download.")
                 except subprocess.CalledProcessError as kaggle_error:
@@ -442,7 +518,7 @@ def load_data():
                     print("Kaggle CLI not found. Please install kaggle package and configure credentials.")
                     raise FileNotFoundError("Failed to load data from all sources (MySQL, CSV, Kaggle)")
             else:
-                # 4. If everything fails
+                # Strategy 4: If everything fails, raise error
                 raise FileNotFoundError("Failed to load data from all sources")
     
     print(f"Raw shape: {df_raw_train.shape}")
@@ -450,16 +526,26 @@ def load_data():
 
 
 def check_class_imbalance(df_raw_train):
-    """Check and visualize class imbalance."""
+    """
+    Analyze and visualize class distribution to understand data imbalance.
+    
+    This step is crucial because insurance claims are rare events (~6.4% positive rate).
+    Understanding the imbalance helps inform model selection and evaluation strategies.
+    
+    Args:
+        df_raw_train: Raw training DataFrame with 'is_claim' target column
+    """
     print("\n" + "="*80)
     print("STEP 2: Class Imbalance Check")
     print("="*80)
     
+    # Calculate class counts and proportions
     class_counts = df_raw_train['is_claim'].value_counts()
     print(class_counts)
     print('Class proportions:')
     print(class_counts / len(df_raw_train))
     
+    # Create visualization of class distribution
     plt.figure(figsize=(4, 4))
     sns.barplot(x=class_counts.index, y=class_counts.values, palette='Blues_d')
     plt.title('is_claim distribution')
@@ -474,14 +560,26 @@ def check_class_imbalance(df_raw_train):
 
 
 def clean_data(df_raw_train):
-    """Apply deterministic cleaning to training data."""
+    """
+    Apply data cleaning transformations and save cleaned data.
+    
+    Cleaning includes: extracting numeric values from power/torque, encoding
+    binary features, dropping identifiers, and removing duplicates.
+    
+    Args:
+        df_raw_train: Raw training DataFrame
+        
+    Returns:
+        df_train_clean: Cleaned training DataFrame
+    """
     print("\n" + "="*80)
     print("STEP 3: Data Cleaning")
     print("="*80)
     
+    # Apply cleaning transformations
     df_train_clean = clean_raw(df_raw_train)
     
-    # Save cleaned data
+    # Save cleaned data for future use (avoids re-cleaning)
     df_train_clean.to_pickle(CLEANED_DATA_PATH)
     print(f"✓ Cleaned data saved to: {CLEANED_DATA_PATH}")
     print(f"Cleaned shape: {df_train_clean.shape}")
@@ -490,24 +588,43 @@ def clean_data(df_raw_train):
 
 
 def split_data(df_train_clean):
-    """Perform stratified train/test/validation split."""
+    """
+    Perform stratified train/validation/test split to maintain class distribution.
+    
+    Split strategy:
+    - 80% training (train_full) / 20% test
+    - From training: 75% train / 25% validation
+    - Final: 60% train, 20% validation, 20% test
+    
+    Stratification ensures class imbalance is preserved in all splits.
+    
+    Args:
+        df_train_clean: Cleaned training DataFrame with 'is_claim' target
+        
+    Returns:
+        Tuple of (X_train, X_val, X_test, X_train_full, y_train, y_val, y_test, y_train_full)
+    """
     print("\n" + "="*80)
     print("STEP 4: Train/Test/Validation Split")
     print("="*80)
     
+    # Separate features and target
     X = df_train_clean.drop(columns=['is_claim'])
     y = df_train_clean['is_claim']
     
-    # stratified train/test split
+    # Step 1: Stratified train/test split (80/20)
+    # Stratification preserves class distribution in both splits
     X_train_full, X_test, y_train_full, y_test = train_test_split(
         X, y, test_size=0.2, stratify=y, random_state=RANDOM_STATE
     )
     
-    # stratified train/validation split from the training portion
+    # Step 2: Stratified train/validation split from training portion (75/25)
+    # This gives us: 60% train, 20% validation, 20% test
     X_train, X_val, y_train, y_val = train_test_split(
         X_train_full, y_train_full, test_size=0.25, stratify=y_train_full, random_state=RANDOM_STATE
     )
     
+    # Verify class distribution is maintained
     print(f'Train_full: {X_train_full.shape}, Test: {X_test.shape}')
     print('Positive class ratios -> Train_full: {:.2%}, Test: {:.2%}'.format(
         y_train_full.mean(), y_test.mean()))
@@ -516,12 +633,23 @@ def split_data(df_train_clean):
 
 
 def correlation_analysis(X_train, y_train):
-    """Perform correlation analysis and create plots."""
+    """
+    Perform comprehensive correlation analysis and generate visualization plots.
+    
+    Creates three types of correlation visualizations:
+    1. Full correlation matrix (all features + target)
+    2. Feature-to-target correlations (which features predict claims)
+    3. High inter-feature correlations (potential multicollinearity)
+    
+    Args:
+        X_train: Training features DataFrame
+        y_train: Training target Series
+    """
     print("\n" + "="*80)
     print("STEP 5: Correlation Analysis")
     print("="*80)
     
-    # Correlation matrix using train data before dropping high-corr features
+    # Step 1: Create full correlation matrix (numeric features + target)
     X_train_numeric = X_train.select_dtypes(include=[np.number])
     corr_df = X_train_numeric.copy()
     corr_df['is_claim'] = y_train.values
@@ -529,8 +657,9 @@ def correlation_analysis(X_train, y_train):
     corr = corr_df.corr()
     cols = corr.columns
     corr = corr.loc[cols, cols]
-    mask = np.triu(np.ones(corr.shape, dtype=bool))
+    mask = np.triu(np.ones(corr.shape, dtype=bool))  # Upper triangle mask
     
+    # Plot 1: Full correlation matrix heatmap
     plt.figure(figsize=(12, 10))
     sns.heatmap(
         corr,
@@ -551,7 +680,7 @@ def correlation_analysis(X_train, y_train):
     plt.close()
     print(f"✓ Correlation matrix saved: {plot_path}")
     
-    # Feature-to-target correlations
+    # Step 2: Feature-to-target correlations (identify predictive features)
     feature_target_corr = corr['is_claim'].drop('is_claim').sort_values(key=lambda s: s.abs(), ascending=False)
     
     plt.figure(figsize=(10, 6))
@@ -566,15 +695,17 @@ def correlation_analysis(X_train, y_train):
     plt.close()
     print(f"✓ Feature-target correlations saved: {plot_path}")
     
-    # Highly correlated feature pairs (|corr| > 0.5)
+    # Step 3: Identify highly correlated feature pairs (potential redundancy)
     feature_corr = corr.drop(index='is_claim', columns='is_claim')
     upper = feature_corr.where(np.triu(np.ones(feature_corr.shape), k=1).astype(bool))
     
+    # Find features with |correlation| > 0.5
     high_feats = set()
     for (f1, f2), value in upper.stack().items():
         if abs(value) > 0.5:
             high_feats.update([f1, f2])
     
+    # Plot high correlation pairs if any exist
     if high_feats:
         subset_corr = feature_corr.loc[sorted(high_feats), sorted(high_feats)]
         subset_corr = subset_corr.loc[subset_corr.columns, subset_corr.columns]
@@ -680,24 +811,39 @@ def setup_preprocessing(X_train):
 
 
 def train_baseline_models(X_train, y_train, X_val, y_val, preprocess):
-    """Train baseline models (RF, XGB, LGBM without SMOTE)."""
+    """
+    Train baseline models without SMOTE oversampling.
+    
+    Trains three baseline models to establish performance benchmarks:
+    - RandomForest: Ensemble of decision trees
+    - XGBoost: Gradient boosting with regularization
+    - LightGBM: Fast gradient boosting with leaf-wise growth
+    
+    These models use default/imbalanced parameters and serve as comparison
+    points before applying SMOTE and hyperparameter tuning.
+    
+    Args:
+        X_train: Training features
+        y_train: Training target
+        X_val: Validation features
+        y_val: Validation target
+        preprocess: Fitted preprocessing pipeline
+        
+    Returns:
+        Tuple of (models, metrics_log, validation probabilities)
+    """
     print("\n" + "="*80)
     print("STEP 8: Training Baseline Models")
     print("="*80)
     
     metrics_log = {}
     
-    # RandomForest baseline
+    # Model 1: RandomForest baseline (ensemble of decision trees)
     print("\nTraining RandomForest baseline...")
     rf_baseline = Pipeline(
         steps=[
             ('preprocess', preprocess),
-            ('model', RandomForestClassifier(
-                n_estimators=3,
-                random_state=RANDOM_STATE,
-                class_weight='balanced',
-                n_jobs=-1
-            ))
+            ('model', RandomForestClassifier(**RF_BASELINE_PARAMS))
         ]
     )
     rf_baseline.fit(X_train, y_train)
@@ -706,22 +852,11 @@ def train_baseline_models(X_train, y_train, X_val, y_val, preprocess):
     metrics_log['rf_baseline_val'] = summarize_metrics(y_val, val_pred, val_proba)
     print(metrics_log['rf_baseline_val'])
     
-    # XGBoost baseline
+    # Model 2: XGBoost baseline (gradient boosting with regularization)
     print("\nTraining XGBoost baseline...")
     xgb_baseline = Pipeline([
         ('preprocess', preprocess),
-        ('model', XGBClassifier(
-            objective='binary:logistic',
-            eval_metric='logloss',
-            tree_method='hist',
-            random_state=RANDOM_STATE,
-            n_estimators=50,
-            learning_rate=0.05,
-            max_depth=3,
-            subsample=0.8,
-            colsample_bytree=0.8,
-            n_jobs=-1
-        ))
+        ('model', XGBClassifier(**XGB_BASELINE_PARAMS))
     ])
     xgb_baseline.fit(X_train, y_train)
     xgb_val_pred = xgb_baseline.predict(X_val)
@@ -729,22 +864,11 @@ def train_baseline_models(X_train, y_train, X_val, y_val, preprocess):
     metrics_log['xgb_baseline_val'] = summarize_metrics(y_val, xgb_val_pred, xgb_val_proba)
     print(metrics_log['xgb_baseline_val'])
     
-    # LightGBM baseline
+    # Model 3: LightGBM baseline (fast gradient boosting)
     print("\nTraining LightGBM baseline...")
     lgbm_baseline = Pipeline([
         ('preprocess', preprocess),
-        ('model', LGBMClassifier(
-            random_state=RANDOM_STATE,
-            n_estimators=50,
-            learning_rate=0.05,
-            max_depth=5,
-            subsample=0.8,
-            colsample_bytree=0.8,
-            n_jobs=-1,
-            metric='binary_logloss',
-            num_leaves=31,
-            verbose=-1
-        ))
+        ('model', LGBMClassifier(**LGBM_BASELINE_PARAMS))
     ])
     lgbm_baseline.fit(X_train, y_train)
     lgbm_val_pred = lgbm_baseline.predict(X_val)
@@ -756,25 +880,39 @@ def train_baseline_models(X_train, y_train, X_val, y_val, preprocess):
 
 
 def train_smote_models(X_train, y_train, X_val, y_val, preprocess):
-    """Train models with SMOTE."""
+    """
+    Train models with SMOTE (Synthetic Minority Oversampling Technique).
+    
+    SMOTE addresses class imbalance by generating synthetic samples of the
+    minority class. This helps models learn better decision boundaries for
+    rare events (insurance claims).
+    
+    Models are trained using ImbPipeline which applies SMOTE only during
+    training (not validation), preventing data leakage.
+    
+    Args:
+        X_train: Training features
+        y_train: Training target
+        X_val: Validation features
+        y_val: Validation target
+        preprocess: Fitted preprocessing pipeline
+        
+    Returns:
+        Tuple of (models, metrics_log, validation probabilities)
+    """
     print("\n" + "="*80)
     print("STEP 9: Training SMOTE Models")
     print("="*80)
     
     metrics_log = {}
     
-    # RandomForest with SMOTE
+    # Model 1: RandomForest with SMOTE (oversampling applied during training)
     print("\nTraining RandomForest with SMOTE...")
     rf_smote = ImbPipeline(
         steps=[
             ('preprocess', preprocess),
             ('smote', SMOTE(random_state=RANDOM_STATE)),
-            ('model', RandomForestClassifier(
-                max_depth=5,
-                n_estimators=10,
-                random_state=RANDOM_STATE,
-                n_jobs=-1
-            ))
+            ('model', RandomForestClassifier(**RF_SMOTE_PARAMS))
         ]
     )
     rf_smote.fit(X_train, y_train)
@@ -783,23 +921,12 @@ def train_smote_models(X_train, y_train, X_val, y_val, preprocess):
     metrics_log['rf_smote_val'] = summarize_metrics(y_val, val_pred_smote, val_proba_smote)
     print(metrics_log['rf_smote_val'])
     
-    # XGBoost with SMOTE
+    # Model 2: XGBoost with SMOTE
     print("\nTraining XGBoost with SMOTE...")
     xgb_smote = ImbPipeline([
         ('preprocess', preprocess),
         ('smote', SMOTE(random_state=RANDOM_STATE)),
-        ('model', XGBClassifier(
-            objective='binary:logistic',
-            eval_metric='logloss',
-            tree_method='hist',
-            random_state=RANDOM_STATE,
-            n_estimators=50,
-            learning_rate=0.05,
-            max_depth=3,
-            subsample=0.8,
-            colsample_bytree=0.8,
-            n_jobs=-1
-        ))
+        ('model', XGBClassifier(**XGB_SMOTE_PARAMS))
     ])
     xgb_smote.fit(X_train, y_train)
     xgb_smote_val_pred = xgb_smote.predict(X_val)
@@ -807,23 +934,12 @@ def train_smote_models(X_train, y_train, X_val, y_val, preprocess):
     metrics_log['xgb_smote_val'] = summarize_metrics(y_val, xgb_smote_val_pred, xgb_smote_val_proba)
     print(metrics_log['xgb_smote_val'])
     
-    # LightGBM with SMOTE
+    # Model 3: LightGBM with SMOTE
     print("\nTraining LightGBM with SMOTE...")
     lgbm_smote = ImbPipeline([
         ('preprocess', preprocess),
         ('smote', SMOTE(random_state=RANDOM_STATE)),
-        ('model', LGBMClassifier(
-            random_state=RANDOM_STATE,
-            n_estimators=50,
-            learning_rate=0.05,
-            max_depth=5,
-            subsample=0.8,
-            colsample_bytree=0.8,
-            n_jobs=-1,
-            metric='binary_logloss',
-            num_leaves=31,
-            verbose=-1
-        ))
+        ('model', LGBMClassifier(**LGBM_SMOTE_PARAMS))
     ])
     lgbm_smote.fit(X_train, y_train)
     lgbm_sm_val_pred = lgbm_smote.predict(X_val)
@@ -835,15 +951,32 @@ def train_smote_models(X_train, y_train, X_val, y_val, preprocess):
 
 
 def tune_models(X_train, y_train, X_val, y_val, preprocess):
-    """Tune models using RandomizedSearchCV."""
+    """
+    Perform hyperparameter tuning using RandomizedSearchCV.
+    
+    Uses cross-validation to find optimal hyperparameters for each model.
+    RandomizedSearchCV is more efficient than GridSearchCV for large
+    parameter spaces. Tuning is done with SMOTE applied during training.
+    
+    Args:
+        X_train: Training features
+        y_train: Training target
+        X_val: Validation features
+        y_val: Validation target
+        preprocess: Fitted preprocessing pipeline
+        
+    Returns:
+        Tuple of (tuned_models, metrics_log, validation probabilities)
+    """
     print("\n" + "="*80)
     print("STEP 10: Hyperparameter Tuning")
     print("="*80)
     
     metrics_log = {}
-    cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=RANDOM_STATE)
+    # Use stratified K-fold to maintain class distribution in CV
+    cv = StratifiedKFold(**CV_SETTINGS)
     
-    # RandomForest tuning
+    # Model 1: RandomForest hyperparameter tuning
     print("\nTuning RandomForest...")
     rf_smote_tune = ImbPipeline([
         ('preprocess', preprocess),
@@ -851,24 +984,12 @@ def tune_models(X_train, y_train, X_val, y_val, preprocess):
         ('model', RandomForestClassifier(random_state=RANDOM_STATE, n_jobs=-1))
     ])
     
-    rf_param_dist = {
-        'model__n_estimators': randint(200, 600),
-        'model__max_depth': randint(3, 12),
-        'model__min_samples_split': randint(2, 6),
-        'model__min_samples_leaf': randint(1, 3),
-        'model__max_features': ['sqrt', 'log2', None]
-    }
-    
+    # Use search space from config (lists work directly with RandomizedSearchCV)
     rf_search = RandomizedSearchCV(
         estimator=rf_smote_tune,
-        param_distributions=rf_param_dist,
-        n_iter=20,
-        scoring='f1',
-        cv=3,
-        n_jobs=-1,
-        random_state=RANDOM_STATE,
-        verbose=1,
-        refit=True
+        param_distributions=RF_SEARCH_SPACE,
+        cv=cv,
+        **RANDOM_SEARCH_PARAMS
     )
     
     rf_search.fit(X_train, y_train)
@@ -880,18 +1001,13 @@ def tune_models(X_train, y_train, X_val, y_val, preprocess):
     metrics_log['rf_tuned_val'] = summarize_metrics(y_val, rf_tuned_val_pred, rf_tuned_val_proba)
     print(metrics_log['rf_tuned_val'])
     
-    # XGBoost tuning
+    # Model 2: XGBoost hyperparameter tuning
     print("\nTuning XGBoost...")
     xgb_base = XGBClassifier(
         objective='binary:logistic',
         eval_metric='logloss',
         tree_method='hist',
         random_state=RANDOM_STATE,
-        n_estimators=50,
-        learning_rate=0.05,
-        max_depth=3,
-        subsample=0.8,
-        colsample_bytree=0.8,
         n_jobs=-1
     )
     
@@ -903,25 +1019,12 @@ def tune_models(X_train, y_train, X_val, y_val, preprocess):
         ]
     )
     
-    param_dist = {
-        'model__n_estimators': randint(300, 900),
-        'model__max_depth': randint(3, 7),
-        'model__learning_rate': uniform(0.03, 0.06),
-        'model__subsample': uniform(0.7, 0.2),
-        'model__colsample_bytree': uniform(0.7, 0.2),
-        'model__min_child_weight': randint(1, 10)
-    }
-    
+    # Use search space from config
     xgb_search = RandomizedSearchCV(
         estimator=xgb_pipe,
-        param_distributions=param_dist,
-        n_iter=20,
-        scoring='f1',
-        cv=3,
-        n_jobs=-1,
-        random_state=RANDOM_STATE,
-        verbose=1,
-        refit=True
+        param_distributions=XGB_SEARCH_SPACE,
+        cv=cv,
+        **RANDOM_SEARCH_PARAMS
     )
     
     xgb_search.fit(X_train, y_train)
@@ -933,43 +1036,25 @@ def tune_models(X_train, y_train, X_val, y_val, preprocess):
     metrics_log['xgb_val_default'] = summarize_metrics(y_val, val_pred_xgb, val_proba_xgb)
     print(metrics_log['xgb_val_default'])
     
-    # LightGBM tuning
+    # Model 3: LightGBM hyperparameter tuning
     print("\nTuning LightGBM...")
     lgbm_pipe = ImbPipeline([
         ('preprocess', preprocess),
         ('smote', SMOTE(random_state=RANDOM_STATE)),
         ('model', LGBMClassifier(
             random_state=RANDOM_STATE,
-            n_estimators=50,
-            learning_rate=0.05,
-            max_depth=5,
-            subsample=0.8,
-            colsample_bytree=0.8,
             n_jobs=-1,
             metric='binary_logloss',
             verbose=-1
         ))
     ])
     
-    lgbm_param_dist = {
-        'model__n_estimators': randint(300, 800),
-        'model__learning_rate': uniform(0.02, 0.08),
-        'model__max_depth': randint(3, 10),
-        'model__subsample': uniform(0.7, 0.25),
-        'model__colsample_bytree': uniform(0.7, 0.25),
-        'model__num_leaves': randint(16, 64)
-    }
-    
+    # Use search space from config
     lgbm_search = RandomizedSearchCV(
         estimator=lgbm_pipe,
-        param_distributions=lgbm_param_dist,
-        n_iter=20,
-        scoring='f1',
-        cv=3,
-        n_jobs=-1,
-        random_state=RANDOM_STATE,
-        verbose=1,
-        refit=True
+        param_distributions=LGBM_SEARCH_SPACE,
+        cv=cv,
+        **RANDOM_SEARCH_PARAMS
     )
     
     lgbm_search.fit(X_train, y_train)
@@ -985,7 +1070,20 @@ def tune_models(X_train, y_train, X_val, y_val, preprocess):
 
 
 def find_best_thresholds(y_val, val_proba_map):
-    """Find best F1 thresholds for all models."""
+    """
+    Find optimal classification thresholds that maximize F1-score for each model.
+    
+    By default, models use 0.5 as the decision threshold. However, for imbalanced
+    problems, the optimal threshold is often different. This function searches
+    for thresholds that maximize F1-score (balance of precision and recall).
+    
+    Args:
+        y_val: True validation labels
+        val_proba_map: Dictionary mapping model names to validation probabilities
+        
+    Returns:
+        Tuple of (best_f1_thresholds dict, best_f1_scores dict)
+    """
     print("\n" + "="*80)
     print("STEP 11: Threshold Tuning")
     print("="*80)
@@ -993,11 +1091,13 @@ def find_best_thresholds(y_val, val_proba_map):
     best_f1_thresholds = {}
     best_f1_scores = {}
     
+    # Find optimal threshold for each model
     for name, proba in val_proba_map.items():
         thr, best_f1 = find_best_threshold(y_val, proba)
         best_f1_thresholds[name] = thr
         best_f1_scores[name] = best_f1
     
+    # Print results for each model
     for name, thr in best_f1_thresholds.items():
         print(f"Best threshold {name} (val): {thr:.2f} | F1: {best_f1_scores[name]:.3f}")
     
@@ -1639,7 +1739,41 @@ def create_test_visualizations(summary_df, train_base_rate=None):
 # ============================================================================
 
 def main():
-    """Main pipeline function that orchestrates the entire workflow."""
+    """
+    Main pipeline function that orchestrates the entire ML workflow.
+    
+    This function executes the complete machine learning pipeline in 19 steps:
+    
+    Data Preparation (Steps 1-7):
+    1. Load training data (MySQL -> CSV -> Kaggle fallback)
+    2. Analyze class imbalance
+    3. Clean raw data
+    4. Split into train/validation/test sets
+    5. Perform correlation analysis
+    6. Drop highly correlated features
+    7. Setup preprocessing pipeline
+    
+    Model Training (Steps 8-11):
+    8. Train baseline models (RF, XGB, LGBM without SMOTE)
+    9. Train SMOTE models (with oversampling)
+    10. Hyperparameter tuning with RandomizedSearchCV
+    11. Find optimal classification thresholds
+    
+    Model Refinement (Steps 12-15):
+    12. Refit models on full training data
+    13. Calibrate probability predictions (xgb_smote, rf_smote)
+    14. Compute base-rate matching thresholds
+    15. Evaluate calibrated models on test set
+    
+    Results & Predictions (Steps 16-19):
+    16. Save final models to disk
+    17. Save training results and visualizations
+    18. Load and prepare test data
+    19. Generate predictions on test set
+    
+    Returns:
+        None (all outputs saved to disk)
+    """
     print("\n" + "="*80)
     print("CAR INSURANCE CLAIM PREDICTION PIPELINE")
     print("="*80)
@@ -1647,54 +1781,62 @@ def main():
     print("="*80)
     
     try:
-        # Step 1: Load data
+        # ========================================================================
+        # DATA PREPARATION PHASE
+        # ========================================================================
+        
+        # Step 1: Load training data with fallback strategy
         df_raw_train = load_data()
         
-        # Step 2: Check class imbalance
+        # Step 2: Check class imbalance (important for imbalanced learning)
         check_class_imbalance(df_raw_train)
         
-        # Step 3: Clean data
+        # Step 3: Clean data (extract values, encode features, remove duplicates)
         df_train_clean = clean_data(df_raw_train)
         
-        # Step 4: Split data
+        # Step 4: Split data into train/validation/test (stratified to preserve class distribution)
         (X_train, X_val, X_test, X_train_full, 
          y_train, y_val, y_test, y_train_full) = split_data(df_train_clean)
         
-        # Compute base rate
+        # Compute base rate for threshold calibration later
         train_base_rate = y_train_full.mean()
         print(f"\nTraining base rate (is_claim=1): {train_base_rate:.4f}")
         
-        # Step 5: Correlation analysis
+        # Step 5: Correlation analysis (identify predictive features and multicollinearity)
         correlation_analysis(X_train, y_train)
         
-        # Step 6: Drop highly correlated features
+        # Step 6: Drop highly correlated features (reduce redundancy)
         X_train, X_val, X_test, X_train_full, corr_drop_cols = apply_drop_high_corr(
             X_train, X_val, X_test, X_train_full
         )
         
-        # Step 7: Setup preprocessing
+        # Step 7: Setup preprocessing pipeline (OneHotEncoder, MinMaxScaler, etc.)
         (preprocess, preprocess_leak_safe, numeric_cols, categorical_cols,
          binary_numeric_cols, continuous_numeric_cols) = setup_preprocessing(X_train)
         
-        # Step 8: Train baseline models
+        # ========================================================================
+        # MODEL TRAINING PHASE
+        # ========================================================================
+        
+        # Step 8: Train baseline models (establish performance benchmarks)
         (rf_baseline, xgb_baseline, lgbm_baseline, metrics_log_baseline,
          val_proba, xgb_val_proba, lgbm_val_proba) = train_baseline_models(
             X_train, y_train, X_val, y_val, preprocess
         )
         
-        # Step 9: Train SMOTE models
+        # Step 9: Train SMOTE models (address class imbalance with oversampling)
         (rf_smote, xgb_smote, lgbm_smote, metrics_log_smote,
          rf_smote_val_proba, xgb_smote_val_proba, lgbm_sm_val_proba) = train_smote_models(
             X_train, y_train, X_val, y_val, preprocess
         )
         
-        # Step 10: Tune models
+        # Step 10: Hyperparameter tuning (find optimal model parameters)
         (rf_tuned, xgb_best, lgbm_tuned, metrics_log_tuned,
          rf_tuned_val_proba, val_proba_xgb, lgbm_tuned_val_proba) = tune_models(
             X_train, y_train, X_val, y_val, preprocess
         )
         
-        # Step 11: Find best thresholds
+        # Step 11: Find optimal classification thresholds (maximize F1-score)
         val_proba_map = {
             "rf_baseline": val_proba,
             "xgb_baseline": xgb_val_proba,
@@ -1709,7 +1851,11 @@ def main():
         
         best_f1_thresholds, best_f1_scores = find_best_thresholds(y_val, val_proba_map)
         
-        # Step 12: Refit on full training data
+        # ========================================================================
+        # MODEL REFINEMENT PHASE
+        # ========================================================================
+        
+        # Step 12: Refit models on full training data (use all available data)
         (a_models, results_df, rf_baseline_full, xgb_baseline_full, lgbm_baseline_full,
          rf_smote_full, xgb_smote_full, lgbm_smote_full,
          rf_tuned_full, xgb_tuned_full, lgbm_tuned_full) = refit_models_on_full_train(
@@ -1720,7 +1866,8 @@ def main():
             best_f1_thresholds
         )
         
-        # Step 13: Calibrate xgb_smote and rf_smote
+        # Step 13: Calibrate probability predictions (improve probability reliability)
+        # Calibration ensures predicted probabilities match actual frequencies
         xgb_smote_calibrated_full, xgb_smote_threshold, xgb_smote_val_proba_calibrated = calibrate_xgb_smote(
             xgb_smote, X_train, y_train, X_val, y_val, X_train_full, y_train_full, train_base_rate
         )
@@ -1729,30 +1876,34 @@ def main():
             rf_smote, X_train, y_train, X_val, y_val, X_train_full, y_train_full, train_base_rate
         )
         
-        # Step 14: Compute calibrated thresholds
+        # Step 14: Compute calibrated thresholds (match training base rate)
         new_thresholds, val_claim_rates = compute_calibrated_thresholds(
             rf_tuned_val_proba, val_proba_xgb,
             xgb_smote_val_proba_calibrated, rf_smote_val_proba_calibrated,
             xgb_smote_threshold, rf_smote_threshold, train_base_rate
         )
         
-        # Step 15: Evaluate calibrated models
+        # Step 15: Evaluate calibrated models on test set (final performance assessment)
         results_calibrated_df, final_models = evaluate_calibrated_models(
             X_test, y_test, rf_tuned_full, xgb_tuned_full,
             xgb_smote_calibrated_full, rf_smote_calibrated_full,
             new_thresholds
         )
         
-        # Step 16: Save models
+        # ========================================================================
+        # RESULTS & PREDICTIONS PHASE
+        # ========================================================================
+        
+        # Step 16: Save final models to disk (for deployment/inference)
         save_models(rf_tuned_full, xgb_tuned_full, xgb_smote_calibrated_full, rf_smote_calibrated_full)
         
-        # Step 17: Save training results
+        # Step 17: Save training results and visualizations
         save_training_results(results_df, results_calibrated_df)
         
-        # Step 18: Load and prepare test data
+        # Step 18: Load and prepare test data (apply same cleaning/transforms as training)
         df_test_raw, df_test_aligned = load_and_prepare_test_data(corr_drop_cols, X_train_full)
         
-        # Step 19: Predict on test
+        # Step 19: Generate predictions on test set (final output for submission/analysis)
         prediction_data, summary_df = predict_on_test(
             df_test_aligned, df_test_raw, best_f1_thresholds, new_thresholds
         )

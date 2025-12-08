@@ -67,7 +67,7 @@ THRESHOLD_SEARCH = {
 # BASELINE MODELS
 # ----------------------------------------------------------
 RF_BASELINE_PARAMS = {
-    "n_estimators": 200,
+    "n_estimators": 100,
     "random_state": RANDOM_STATE,
     "class_weight": None,
     "n_jobs": -1
@@ -78,9 +78,9 @@ XGB_BASELINE_PARAMS = {
     "eval_metric": "logloss",
     "tree_method": "hist",
     "random_state": RANDOM_STATE,
-    "n_estimators": 200,
-    "learning_rate": 0.05,
-    "max_depth": 4,
+    "n_estimators": 100,
+    "learning_rate": 0.1,
+    "max_depth": 3,
     "subsample": 0.8,
     "colsample_bytree": 0.8,
     "n_jobs": -1
@@ -88,8 +88,8 @@ XGB_BASELINE_PARAMS = {
 
 LGBM_BASELINE_PARAMS = {
     "random_state": RANDOM_STATE,
-    "n_estimators": 200,
-    "learning_rate": 0.05,
+    "n_estimators": 100,
+    "learning_rate": 0.1,
     "max_depth": -1,
     "num_leaves": 31,
     "subsample": 0.8,
@@ -103,7 +103,7 @@ LGBM_BASELINE_PARAMS = {
 # SMOTE MODELS
 # ----------------------------------------------------------
 RF_SMOTE_PARAMS = {
-    "n_estimators": 200,
+    "n_estimators": 100,
     "max_depth": None,
     "random_state": RANDOM_STATE,
     "n_jobs": -1
@@ -114,9 +114,9 @@ XGB_SMOTE_PARAMS = {
     "eval_metric": "logloss",
     "tree_method": "hist",
     "random_state": RANDOM_STATE,
-    "n_estimators": 200,
-    "learning_rate": 0.05,
-    "max_depth": 4,
+    "n_estimators": 100,
+    "learning_rate": 0.1,
+    "max_depth": 3,
     "subsample": 0.8,
     "colsample_bytree": 0.8,
     "n_jobs": -1
@@ -124,8 +124,8 @@ XGB_SMOTE_PARAMS = {
 
 LGBM_SMOTE_PARAMS = {
     "random_state": RANDOM_STATE,
-    "n_estimators": 200,
-    "learning_rate": 0.05,
+    "n_estimators": 100,
+    "learning_rate": 0.1,
     "max_depth": -1,
     "num_leaves": 31,
     "subsample": 0.8,
@@ -139,25 +139,25 @@ LGBM_SMOTE_PARAMS = {
 # RANDOM SEARCH SPACES
 # ----------------------------------------------------------
 RF_SEARCH_SPACE = {
-    "model__n_estimators": [200, 300, 500],
-    "model__max_depth": [None, 10, 15, 20],
-    "model__min_samples_split": [2, 4, 6, 8],
+    "model__n_estimators": [100, 200, 300],
+    "model__max_depth": [None, 10, 15],
+    "model__min_samples_split": [2, 4, 6],
 }
 
 XGB_SEARCH_SPACE = {
-    "model__learning_rate": [0.02, 0.05, 0.1],
-    "model__max_depth": [3, 4, 5, 6],
+    "model__learning_rate": [0.05, 0.1, 0.2],
+    "model__max_depth": [3, 4, 5],
     "model__subsample": [0.7, 0.8, 0.9],
     "model__colsample_bytree": [0.7, 0.8, 0.9],
-    "model__n_estimators": [200, 300, 400],
+    "model__n_estimators": [100, 200, 300],
 }
 
 LGBM_SEARCH_SPACE = {
-    "model__learning_rate": [0.02, 0.05, 0.1],
-    "model__num_leaves": [31, 40, 50, 60],
+    "model__learning_rate": [0.05, 0.1, 0.2],
+    "model__num_leaves": [31, 40, 50],
     "model__subsample": [0.7, 0.8, 0.9],
     "model__colsample_bytree": [0.7, 0.8, 0.9],
-    "model__n_estimators": [200, 300, 400],
+    "model__n_estimators": [100, 200, 300],
 }
 
 
@@ -165,7 +165,7 @@ LGBM_SEARCH_SPACE = {
 # RandomizedSearchCV settings
 # ----------------------------------------------------------
 RANDOM_SEARCH_PARAMS = {
-    "n_iter": 20,
+    "n_iter": 10,
     "scoring": "f1",
     "n_jobs": -1,
     "random_state": RANDOM_STATE,
@@ -174,7 +174,7 @@ RANDOM_SEARCH_PARAMS = {
 }
 
 CV_SETTINGS = {
-    "n_splits": 5,
+    "n_splits": 3,
     "shuffle": True,
     "random_state": RANDOM_STATE
 }
