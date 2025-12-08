@@ -1,0 +1,24 @@
+# Car Insurance Claim Prediction - Python Dependencies
+# Generated from actual imports in main.py, src/*.py, and notebooks
+
+# Core Scientific Stack
+numpy>=1.24.0
+pandas>=2.0.0
+matplotlib>=3.7.0
+seaborn>=0.12.0
+scipy>=1.10.0
+
+# Machine Learning
+scikit-learn>=1.3.0
+xgboost>=2.0.0
+lightgbm>=4.0.0
+imbalanced-learn>=0.11.0
+
+# Database & Environment
+sqlalchemy>=2.0.0
+pymysql>=1.1.0
+python-dotenv>=1.0.0
+
+# Utilities
+joblib>=1.3.0
+kaggle>=1.5.0
